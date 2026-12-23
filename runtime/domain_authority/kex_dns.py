@@ -1,11 +1,12 @@
 import socket
+import os
 import struct
 import threading
 import time
 
-from kex_registrar_service import find_zone, get_records, get_zone, resolve_domain
+from kex_registrar_service import find_zone, get_records, get_zone, resolve_domain, find_delegation, name_exists
 
-TYPE = {'A': 1, 'NS': 2, 'CNAME': 5, 'SOA': 6, 'MX': 15, 'TXT': 16, 'AAAA': 28, 'CAA': 257}
+TYPE = {'A': 1, 'NS': 2, 'CNAME': 5, 'SOA': 6, 'MX': 15, 'TXT': 16, 'AAAA': 28, 'DS': 43, 'CAA': 257}
 REV = {v: k for k, v in TYPE.items()}
 MAX_UDP_QUERY = 4096
 MAX_TCP_QUERY = 65535
@@ -43,10 +44,16 @@ def enc_rdata(rrtype, value, priority=None):
             raise ValueError('MX_PRIORITY_REQUIRED')
         return struct.pack('!H', int(priority)) + enc_name(value)
     if rrtype == 'TXT':
-        raw = value.encode()
-        if len(raw) > 255:
+        raw = value.encode('utf-8') if isinstance(value, str) else bytes(value)
+        if not raw:
+            return b'\x00'
+        chunks = [raw[i:i+255] for i in range(0, len(raw), 255)]
+        if len(raw) + len(chunks) > 65535:
             raise ValueError('TXT_RDATA_TOO_LONG')
-        return bytes([len(raw)]) + raw
+        return b''.join(bytes([len(chunk)]) + chunk for chunk in chunks)
+    if rrtype == 'DS':
+        key_tag, algorithm, digest_type, digest = value.split()
+        return struct.pack('!HBB', int(key_tag), int(algorithm), int(digest_type)) + bytes.fromhex(digest)
     if rrtype == 'CAA':
         flags, tag, val = value.split(' ', 2)
         tag_b = tag.encode()
@@ -123,16 +130,25 @@ class KexDNSServer:
     def start(self):
         if self.running:
             raise RuntimeError('DNS_ALREADY_RUNNING')
-        self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.udp.settimeout(1.0)
-        self.udp.bind((self.host, self.port))
+        try:
+            self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.udp.settimeout(1.0)
+            self.udp.bind((self.host, self.port))
+            bound_port = self.udp.getsockname()[1]
 
-        self.tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.tcp.settimeout(1.0)
-        self.tcp.bind((self.host, self.port))
-        self.tcp.listen(128)
+            self.tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self.tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.tcp.settimeout(1.0)
+            self.tcp.bind((self.host, bound_port))
+            self.tcp.listen(128)
+        except OSError:
+            for sock in (self.udp, self.tcp):
+                if sock is not None:
+                    sock.close()
+            self.udp = self.tcp = None
+            raise
+        self.port = bound_port
 
         self.running = True
         self._threads = [
@@ -141,6 +157,23 @@ class KexDNSServer:
         ]
         for thread in self._threads:
             thread.start()
+
+    def listener_descriptor(self):
+        if not self.running or self.udp is None or self.tcp is None:
+            raise RuntimeError('DNS_NOT_BOUND')
+        udp_address, udp_port = self.udp.getsockname()
+        tcp_address, tcp_port = self.tcp.getsockname()
+        if (udp_address, udp_port) != (tcp_address, tcp_port):
+            raise RuntimeError('DNS_TRANSPORT_BIND_MISMATCH')
+        return {
+            'schema': 'kex.da.listener-descriptor.v1',
+            'pid': os.getpid(),
+            'bindAddress': udp_address,
+            'port': udp_port,
+            'udp': {'address': udp_address, 'port': udp_port},
+            'tcp': {'address': tcp_address, 'port': tcp_port},
+            'public_ingress': 'UNVERIFIED',
+        }
 
     def stop(self):
         self.running = False
@@ -157,7 +190,7 @@ class KexDNSServer:
         while self.running:
             try:
                 data, addr = self.udp.recvfrom(MAX_UDP_QUERY)
-                response = self._build_response(data)
+                response = self._build_response(data, max_bytes=512)
                 self.udp.sendto(response, addr)
             except socket.timeout:
                 continue
@@ -201,50 +234,73 @@ class KexDNSServer:
         finally:
             client.close()
 
-    def _build_response(self, data):
+    def _build_response(self, data, max_bytes=MAX_TCP_QUERY):
         txid, qflags, qd, qname, qtype, qclass, question = parse_query(data)
         zone = find_zone(qname)
-        qr = 0x8000
-        aa = 0x0400
-        rd = qflags & 0x0100
-        answers = []
-        authority = []
+        qr, aa, rd = 0x8000, 0x0400, qflags & 0x0100
+        answers, authority, additional = [], [], []
         rcode = 0
+        rrtype = REV.get(qtype)
+
+        def encode_record(record):
+            # Registrar preserves the rrtype column in its native contract.
+            return rr(record['name'], record['rrtype'], record['value'],
+                      record['ttl'], record.get('priority'))
 
         if not zone:
-            rcode = 3
+            aa, rcode = 0, 5  # Not authoritative, REFUSED, not NXDOMAIN.
         else:
+            # DS at a locally hosted child apex still belongs to the parent.
+            if rrtype == 'DS' and qname == zone and '.' in zone:
+                parent = find_zone(zone.split('.', 1)[1])
+                if parent and find_delegation(parent, qname)[0] == qname:
+                    zone = parent
             z = get_zone(zone)
-            rrtype = REV.get(qtype)
-            if rrtype == 'SOA' and qname == zone:
-                answers.append(soa_rr(zone, z))
-            elif rrtype:
-                records = get_records(qname, rrtype)
-                if rrtype == 'A' and not records:
-                    ip = resolve_domain(qname)
-                    if ip:
-                        records = [{'name': qname, 'type': 'A', 'value': ip, 'ttl': 60, 'priority': None}]
-                for record in records:
-                    answers.append(
-                        rr(
-                            record['name'],
-                            record['type'],
-                            record['value'],
-                            record['ttl'],
-                            record.get('priority'),
-                        )
-                    )
-            if not answers:
-                any_records = []
-                for typ in REV.values():
-                    any_records.extend(get_records(qname, typ))
-                if not any_records and qname != zone and not resolve_domain(qname):
-                    rcode = 3
-                authority.append(soa_rr(zone, z))
+            cut, delegation = find_delegation(zone, qname)
+            if cut and not (qname == cut and rrtype == 'DS'):
+                # Parent-side referral; never answer child data as authoritative.
+                aa = 0
+                authority = [encode_record(record) for record in delegation]
+                targets = sorted({record['value'].rstrip('.').lower() for record in delegation})
+                for target in targets:
+                    if target == zone or target.endswith('.' + zone):
+                        for t in ('A', 'AAAA'):
+                            additional.extend(encode_record(record) for record in get_records(target, t, zone=zone))
+            else:
+                if rrtype == 'SOA' and qname == zone:
+                    answers.append(soa_rr(zone, z))
+                elif rrtype:
+                    records = get_records(qname, rrtype, zone=zone)
+                    # Preserve the current private routing fallback outside delegated zones.
+                    if rrtype == 'A' and not records:
+                        ip = resolve_domain(qname)
+                        if ip:
+                            records = [{'name': qname, 'rrtype': 'A', 'value': ip, 'ttl': 60, 'priority': None}]
+                    answers.extend(encode_record(record) for record in records)
+                if not answers:
+                    if qname != zone and not name_exists(zone, qname) and not resolve_domain(qname):
+                        rcode = 3
+                    authority.append(soa_rr(zone, z))
 
         flags = qr | aa | rd | rcode
-        header = struct.pack('!HHHHHH', txid, flags, qd, len(answers), len(authority), 0)
-        return header + question + b''.join(answers) + b''.join(authority)
+
+        def encode():
+            return (struct.pack('!HHHHHH', txid, flags, qd, len(answers), len(authority), len(additional))
+                    + question + b''.join(answers) + b''.join(authority) + b''.join(additional))
+
+        response = encode()
+        # No EDNS response negotiation is claimed; classic UDP bound is 512.
+        # Never send a partial RR, and mark any omitted data TC for TCP retry.
+        if len(response) > max_bytes:
+            flags |= 0x0200
+            while additional and len(encode()) > max_bytes:
+                additional.pop()
+            if len(encode()) > max_bytes:
+                authority.clear()
+            if len(encode()) > max_bytes:
+                answers.clear()
+            response = encode()
+        return response
 
 
 def start_dns_mesh(host='127.0.0.1', port=9053):

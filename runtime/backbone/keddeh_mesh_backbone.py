@@ -302,7 +302,9 @@ class Backbone:
         self.seed_authority()
         self.dns = KexDNSServer(DNS_BIND, DNS_PORT)
         self.dns.start()
-        append_receipt("DNS_LISTENING", udp=True, tcp=True, bind=DNS_BIND, port=DNS_PORT)
+        listener = self.dns.listener_descriptor()
+        append_receipt("DNS_LISTENING", udp=True, tcp=True,
+                       bind=listener["bindAddress"], port=listener["port"], listener=listener)
         self.mesh = ThreadedTCP((MESH_BIND, MESH_PORT), MeshHandler, tls_ctx=server_ctx)
         self.mesh_thread = threading.Thread(target=self.mesh.serve_forever, daemon=True, name="kex-mesh-listener")
         self.mesh_thread.start()
