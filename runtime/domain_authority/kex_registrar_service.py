@@ -180,28 +180,47 @@ def find_zone(qname):
         conn.close()
 
 
-def get_records(qname, rrtype):
-    q = qname.rstrip('.')
+def get_records(qname, rrtype, zone=None):
+    """Return native rrtype rows from the selected zone (or longest match)."""
+    q = qname.rstrip('.').lower()
     t = rrtype.upper()
-    candidates = _zone_candidates(q)
-    if not candidates:
+    selected = zone.rstrip('.').lower() if zone is not None else find_zone(q)
+    if selected is None:
         return []
     conn = _conn()
     try:
-        placeholders = ','.join('?' for _ in candidates)
-        row = conn.execute(
-            f"SELECT zone FROM zones WHERE status='ACTIVE' AND zone IN ({placeholders}) "
-            "ORDER BY length(zone) DESC LIMIT 1",
-            candidates,
-        ).fetchone()
-        if not row:
-            return []
         rows = conn.execute(
-            "SELECT name,rrtype,value,ttl,priority FROM zone_records "
-            "WHERE zone=? AND name=? AND rrtype=? AND status='ACTIVE'",
-            (row[0], q, t),
+            "SELECT r.name,r.rrtype,r.value,r.ttl,r.priority FROM zone_records r "
+            "JOIN zones z ON r.zone=z.zone WHERE r.zone=? AND r.name=? AND r.rrtype=? "
+            "AND r.status='ACTIVE' AND z.status='ACTIVE' ORDER BY r.value",
+            (selected, q, t),
         ).fetchall()
         return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def find_delegation(zone, qname):
+    """Find the first zone cut encountered walking from the selected parent."""
+    zone, qname = zone.rstrip('.').lower(), qname.rstrip('.').lower()
+    for candidate in reversed(_zone_candidates(qname)):
+        if candidate != zone and candidate.endswith('.' + zone):
+            records = get_records(candidate, 'NS', zone=zone)
+            if records:
+                return candidate, records
+    return None, []
+
+
+def name_exists(zone, qname):
+    """An existing name includes empty nonterminals with active descendants."""
+    q = qname.rstrip('.').lower()
+    conn = _conn()
+    try:
+        return conn.execute(
+            "SELECT 1 FROM zone_records WHERE zone=? AND status='ACTIVE' "
+            "AND (name=? OR substr(name, -(length(?) + 1))='.' || ?) LIMIT 1",
+            (zone, q, q, q),
+        ).fetchone() is not None
     finally:
         conn.close()
 
