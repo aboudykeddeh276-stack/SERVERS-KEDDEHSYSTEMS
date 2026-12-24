@@ -6,6 +6,9 @@ on:
       - 'runtime/domain_authority/**'
       - 'runtime/backbone/**'
       - 'deploy/install_keddeh_backbone.sh'
+      - 'deploy/install_keddeh_dns_edge.sh'
+      - 'deploy/keddeh_dns_edge.py'
+      - 'deploy/keddeh-dns-edge@.service'
       - 'deploy/activate_keddeh_network_stack.sh'
       - '.github/workflows/keddeh-network-activation.yml'
   workflow_dispatch:
@@ -63,6 +66,7 @@ jobs:
           [ "$rc" -eq 0 ] && run_check backbone_self_test python runtime/backbone/keddeh_mesh_backbone.py --self-test || rc=$?
           [ "$rc" -eq 0 ] && run_check domain_authority_regression python -m unittest discover -s runtime/domain_authority/tests -v || rc=$?
           [ "$rc" -eq 0 ] && run_check install_script_syntax bash -n deploy/install_keddeh_backbone.sh || rc=$?
+          [ "$rc" -eq 0 ] && run_check edge_installer_syntax bash -n deploy/install_keddeh_dns_edge.sh || rc=$?
           [ "$rc" -eq 0 ] && run_check activation_script_syntax bash -n deploy/activate_keddeh_network_stack.sh || rc=$?
 
           if [ "$rc" -eq 0 ]; then

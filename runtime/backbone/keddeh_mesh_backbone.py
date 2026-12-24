@@ -45,6 +45,7 @@ MESH_BIND = os.getenv("KEX_MESH_BIND", "127.0.0.1")
 MESH_PORT = int(os.getenv("KEX_MESH_PORT", "16001"))
 DNS_BIND = os.getenv("KEX_DNS_BIND", "127.0.0.1")
 DNS_PORT = int(os.getenv("KEX_DNS_PORT", "9053"))
+DNS_ADDITIONAL_BINDS = tuple(filter(None, (value.strip() for value in os.getenv("KEX_DNS_ADDITIONAL_BINDS", "").split(","))))
 AUTHORITY_IPV4 = os.getenv("KEX_AUTHORITY_IPV4", "127.0.0.1")
 HEARTBEAT_SEC = float(os.getenv("KEX_HEARTBEAT_SEC", "10"))
 STALE_SEC = float(os.getenv("KEX_STALE_SEC", "30"))
@@ -173,7 +174,7 @@ def _validate_authority_address() -> None:
         raise RuntimeError("KEX_AUTHORITY_IPV4_INVALID") from exc
     if addr.version != 4 or addr.is_unspecified:
         raise RuntimeError("KEX_AUTHORITY_IPV4_MUST_BE_CONCRETE_IPV4")
-    if _non_loopback(DNS_BIND) and addr.is_loopback:
+    if any(not ipaddress.ip_address(bind).is_loopback for bind in (DNS_BIND, *DNS_ADDITIONAL_BINDS) if bind != "localhost") and addr.is_loopback:
         raise RuntimeError("EXPOSED_DNS_CANNOT_PUBLISH_LOOPBACK_AUTHORITY")
 
 
@@ -276,7 +277,7 @@ class MeshHandler(socketserver.StreamRequestHandler):
 
 class Backbone:
     def __init__(self):
-        self.dns: Optional[KexDNSServer] = None
+        self.dns: list[KexDNSServer] = []
         self.mesh: Optional[ThreadedTCP] = None
         self.mesh_thread: Optional[threading.Thread] = None
         self.stop_event = threading.Event()
@@ -300,11 +301,23 @@ class Backbone:
         if self.peers:
             tls_client_context()
         self.seed_authority()
-        self.dns = KexDNSServer(DNS_BIND, DNS_PORT)
-        self.dns.start()
-        listener = self.dns.listener_descriptor()
-        append_receipt("DNS_LISTENING", udp=True, tcp=True,
-                       bind=listener["bindAddress"], port=listener["port"], listener=listener)
+        binds = (DNS_BIND, *DNS_ADDITIONAL_BINDS)
+        if len(set(binds)) != len(binds) or (len(binds) > 1 and any(b in {"0.0.0.0", "::"} for b in binds)):
+            raise ValueError("DNS_BIND_ADDRESSES_MUST_BE_DISTINCT_AND_CONCRETE")
+        try:
+            for bind in binds:
+                server = KexDNSServer(bind, DNS_PORT)
+                server.start()
+                self.dns.append(server)
+        except BaseException:
+            for server in self.dns:
+                server.stop()
+            self.dns.clear()
+            raise
+        for server in self.dns:
+            listener = server.listener_descriptor()
+            append_receipt("DNS_LISTENING", udp=True, tcp=True,
+                           bind=listener["bindAddress"], port=listener["port"], listener=listener)
         self.mesh = ThreadedTCP((MESH_BIND, MESH_PORT), MeshHandler, tls_ctx=server_ctx)
         self.mesh_thread = threading.Thread(target=self.mesh.serve_forever, daemon=True, name="kex-mesh-listener")
         self.mesh_thread.start()
@@ -316,8 +329,9 @@ class Backbone:
         if self.mesh:
             self.mesh.shutdown()
             self.mesh.server_close()
-        if self.dns:
-            self.dns.stop()
+        for server in self.dns:
+            server.stop()
+        self.dns.clear()
         append_receipt("BACKBONE_STOPPED")
 
     def _heartbeat_loop(self):
