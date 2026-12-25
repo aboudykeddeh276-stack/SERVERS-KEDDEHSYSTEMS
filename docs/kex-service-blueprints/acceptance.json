@@ -1,0 +1,16 @@
+{
+  "schema": "keddeh.public.engineering-acceptance.v1",
+  "revision": 1,
+  "architecture_author": "Architect A. Keddeh",
+  "classification": "PUBLIC_SPECIFICATION",
+  "test_obligation_ids": [
+    "MAIL-1",
+    "MAIL-2",
+    "MAIL-3",
+    "MAIL-4",
+    "MAIL-5",
+    "MAIL-6",
+    "MAIL-7"
+  ],
+  "qualification": "See engineering specification for observed evidence and distinct production gates; this manifest is not an execution receipt."
+}
