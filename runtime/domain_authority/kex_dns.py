@@ -4,7 +4,7 @@ import struct
 import threading
 import time
 
-from kex_registrar_service import find_zone, get_records, get_zone, resolve_domain, find_delegation, name_exists
+from kex_registrar_service import find_zone, get_records, get_zone, resolve_domain, find_delegation, name_exists, read_snapshot
 
 TYPE = {'A': 1, 'NS': 2, 'CNAME': 5, 'SOA': 6, 'MX': 15, 'TXT': 16, 'AAAA': 28, 'DS': 43, 'CAA': 257}
 REV = {v: k for k, v in TYPE.items()}
@@ -235,6 +235,10 @@ class KexDNSServer:
             client.close()
 
     def _build_response(self, data, max_bytes=MAX_TCP_QUERY):
+        with read_snapshot():
+            return self._build_snapshot_response(data, max_bytes)
+
+    def _build_snapshot_response(self, data, max_bytes):
         txid, qflags, qd, qname, qtype, qclass, question = parse_query(data)
         zone = find_zone(qname)
         qr, aa, rd = 0x8000, 0x0400, qflags & 0x0100
