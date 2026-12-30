@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:kex:dns:authority-receipt:v1",
+  "title": "KEX DNS owner-signed revision admission",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema","operationId","actor","zone","sha256","byteLength","serial","priorRevisionId","operation","restoredFromRevisionId","signature"],
+  "properties": {
+    "schema": {"const":"kex.dns.authority-receipt.v1"},
+    "operationId": {"type":"string","pattern":"^[A-Za-z0-9_.:-]{1,128}$"},
+    "actor": {"type":"string","pattern":"^[A-Za-z0-9_.:-]{1,128}$"},
+    "zone": {"type":"string","minLength":1,"maxLength":253},
+    "sha256": {"type":"string","pattern":"^[a-f0-9]{64}$"},
+    "byteLength": {"type":"integer","minimum":1,"maximum":4194304},
+    "serial": {"type":"integer","minimum":0,"maximum":4294967295},
+    "priorRevisionId": {"$ref":"#/$defs/revision"},
+    "operation": {"enum":["COMMIT","ROLLBACK_SERIAL_BUMP"]},
+    "restoredFromRevisionId": {"$ref":"#/$defs/revision"},
+    "signature": {"type":"string","pattern":"^[A-Za-z0-9+/]+={0,2}$"}
+  },
+  "$defs": {"revision":{"anyOf":[{"type":"null"},{"type":"string","pattern":"^[0-9]+_[a-f0-9]{64}$"}]}},
+  "allOf":[{"if":{"properties":{"operation":{"const":"ROLLBACK_SERIAL_BUMP"}}},"then":{"properties":{"priorRevisionId":{"type":"string"},"restoredFromRevisionId":{"type":"string"}}},"else":{"properties":{"restoredFromRevisionId":{"type":"null"}}}}]
+}
