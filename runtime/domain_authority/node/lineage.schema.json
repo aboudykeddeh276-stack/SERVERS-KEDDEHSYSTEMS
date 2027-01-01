@@ -1,0 +1,27 @@
+{
+ "$schema":"https://json-schema.org/draft/2020-12/schema",
+ "$id":"urn:kex:dns:lineage:v1",
+ "type":"object",
+ "additionalProperties":false,
+ "required":["schema","zone","activeRevisionId","pending","history"],
+ "properties":{
+   "schema":{"const":"kex.dns.lineage.v1"},
+   "zone":{"type":"string"},
+   "activeRevisionId":{"$ref":"#/$defs/revisionOrNull"},
+   "pending":{"anyOf":[{"type":"null"},{"$ref":"#/$defs/entry"}]},
+   "history":{"type":"array","items":{"oneOf":[
+     {"type":"object","additionalProperties":false,"required":["kind","entry","previousEventDigest","eventDigest"],"properties":{"kind":{"const":"STAGED"},"entry":{"$ref":"#/$defs/entry"},"previousEventDigest":{"$ref":"#/$defs/digestOrNull"},"eventDigest":{"$ref":"#/$defs/digest"}}},
+     {"type":"object","additionalProperties":false,"required":["kind","operationId","revisionId","previousEventDigest","eventDigest"],"properties":{"kind":{"const":"COMMITTED"},"operationId":{"type":"string"},"revisionId":{"$ref":"#/$defs/revision"},"previousEventDigest":{"$ref":"#/$defs/digestOrNull"},"eventDigest":{"$ref":"#/$defs/digest"}}},
+     {"type":"object","additionalProperties":false,"required":["kind","operationId","revisionId","reason","previousEventDigest","eventDigest"],"properties":{"kind":{"const":"ABORTED"},"operationId":{"type":"string"},"revisionId":{"$ref":"#/$defs/revision"},"reason":{"enum":["INTERRUPTED_SWAP","RELOAD_FAILED"]},"previousEventDigest":{"$ref":"#/$defs/digestOrNull"},"eventDigest":{"$ref":"#/$defs/digest"}}}
+   ]}}
+ },
+ "$defs":{
+   "digest":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+   "digestOrNull":{"anyOf":[{"type":"null"},{"$ref":"#/$defs/digest"}]},
+   "revision":{"type":"string","pattern":"^[0-9]+_[a-f0-9]{64}$"},
+   "revisionOrNull":{"anyOf":[{"type":"null"},{"$ref":"#/$defs/revision"}]},
+   "entry":{"type":"object","additionalProperties":false,"required":["revisionId","operationId","serial","sha256","byteLength","priorRevisionId","authorityReceipt"],"properties":{
+     "revisionId":{"$ref":"#/$defs/revision"},"operationId":{"type":"string"},"serial":{"type":"integer","minimum":0,"maximum":4294967295},"sha256":{"$ref":"#/$defs/digest"},"byteLength":{"type":"integer","minimum":1},"priorRevisionId":{"$ref":"#/$defs/revisionOrNull"},"authorityReceipt":{"$ref":"authority-receipt.schema.json"}
+   }}
+ }
+}

@@ -6,6 +6,9 @@ on:
       - 'runtime/domain_authority/**'
       - 'runtime/backbone/**'
       - 'deploy/install_keddeh_backbone.sh'
+      - 'deploy/install_keddeh_dns_edge.sh'
+      - 'deploy/keddeh_dns_edge.py'
+      - 'deploy/keddeh-dns-edge@.service'
       - 'deploy/activate_keddeh_network_stack.sh'
       - '.github/workflows/keddeh-network-activation.yml'
   workflow_dispatch:
@@ -31,6 +34,18 @@ jobs:
           KEX_STALE_SEC: '3'
         run: |
           set +e
+          VALIDATION_DIR="$(mktemp -d)"
+          export KEX_REGISTRAR_DB="$VALIDATION_DIR/registrar.sqlite"
+          export KEX_BACKBONE_STATE="$VALIDATION_DIR/state"
+          PID=
+          cleanup() {
+            if [ -n "$PID" ]; then
+              kill "$PID" 2>/dev/null || true
+              wait "$PID" 2>/dev/null || true
+            fi
+            rm -rf "$VALIDATION_DIR"
+          }
+          trap cleanup EXIT
           : > network-diagnostics.txt
           : > keddeh-backbone.log
           run_check() {
@@ -49,39 +64,56 @@ jobs:
           [ "$rc" -eq 0 ] && run_check compile_dns python -m py_compile runtime/domain_authority/kex_dns.py || rc=$?
           [ "$rc" -eq 0 ] && run_check compile_backbone python -m py_compile runtime/backbone/keddeh_mesh_backbone.py || rc=$?
           [ "$rc" -eq 0 ] && run_check backbone_self_test python runtime/backbone/keddeh_mesh_backbone.py --self-test || rc=$?
+          [ "$rc" -eq 0 ] && run_check domain_authority_regression python -m unittest discover -s runtime/domain_authority/tests -v || rc=$?
           [ "$rc" -eq 0 ] && run_check install_script_syntax bash -n deploy/install_keddeh_backbone.sh || rc=$?
+          [ "$rc" -eq 0 ] && run_check edge_installer_syntax bash -n deploy/install_keddeh_dns_edge.sh || rc=$?
           [ "$rc" -eq 0 ] && run_check activation_script_syntax bash -n deploy/activate_keddeh_network_stack.sh || rc=$?
 
           if [ "$rc" -eq 0 ]; then
             echo '===== ephemeral_runtime =====' | tee -a network-diagnostics.txt
             python runtime/backbone/keddeh_mesh_backbone.py > keddeh-backbone.log 2>&1 &
             PID=$!
-            sleep 2
+            for attempt in $(seq 1 50); do
+              grep -q '"event":"BACKBONE_READY"' keddeh-backbone.log && break
+              kill -0 "$PID" 2>/dev/null || break
+              sleep 0.1
+            done
             python - <<'PY' 2>&1 | tee -a network-diagnostics.txt
-          import socket,struct,sys
+          import socket,struct,sys,os,json,hmac,hashlib,time
           sys.path.insert(0,'runtime/domain_authority')
           from kex_registrar_service import get_zone,get_records
           z=get_zone('keddeh.systems')
           assert z and z['status']=='ACTIVE', z
-          records=get_records('alpha.keddeh.systems','A')
-          assert records, records
+          node_name=os.environ['KEX_NODE_ID']+'.keddeh.systems'
+          records=get_records(node_name,'A')
+          assert records, (node_name, records)
           def qname(name): return b''.join(bytes([len(x)])+x.encode() for x in name.split('.'))+b'\0'
-          q=struct.pack('!HHHHHH',0x4b45,0x0100,1,0,0,0)+qname('alpha.keddeh.systems')+struct.pack('!HH',1,1)
-          u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);u.settimeout(2);u.sendto(q,('127.0.0.1',19053));d,_=u.recvfrom(4096);u.close()
+          q=struct.pack('!HHHHHH',0x4b45,0x0100,1,0,0,0)+qname(node_name)+struct.pack('!HH',1,1)
+          u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);u.settimeout(2);u.sendto(q,('127.0.0.1',int(os.environ['KEX_DNS_PORT'])));d,_=u.recvfrom(4096);u.close()
           _,flags,_,an,_,_=struct.unpack('!HHHHHH',d[:12]);assert flags&0x8000 and flags&0x0400 and an>=1,(flags,an)
-          with socket.create_connection(('127.0.0.1',19053),2) as s:
+          with socket.create_connection(('127.0.0.1',int(os.environ['KEX_DNS_PORT'])),2) as s:
               s.sendall(struct.pack('!H',len(q))+q);h=s.recv(2);assert len(h)==2,h;n=struct.unpack('!H',h)[0];buf=b''
               while len(buf)<n:
                   p=s.recv(n-len(buf))
                   if not p: break
                   buf+=p
-              assert len(buf)>=12,len(buf)
-          with socket.create_connection(('127.0.0.1',16091),2): pass
+              assert buf==d, (len(buf),len(d))
+          def canonical(value): return json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()
+          secret=os.environ['KEX_MESH_SECRET'].encode()
+          def sign(value): return hmac.new(secret,canonical(value),hashlib.sha256).hexdigest()
+          payload={'op':'PING','node_id':'ci-probe','timestamp':time.time()}
+          with socket.create_connection(('127.0.0.1',int(os.environ['KEX_MESH_PORT'])),2) as s:
+              s.settimeout(2)
+              s.sendall(canonical({'payload':payload,'signature':sign(payload)})+b'\n')
+              response=json.loads(s.makefile('rb').readline(65536))
+          assert hmac.compare_digest(sign(response['payload']),response['signature'])
+          assert response['payload']['op']=='PONG' and response['payload']['node_id']==os.environ['KEX_NODE_ID']
           print('NETWORK_INTEGRATION_PASS')
           PY
             probe_rc=${PIPESTATUS[0]}
             kill "$PID" 2>/dev/null || true
             wait "$PID" 2>/dev/null || true
+            PID=
             cat keddeh-backbone.log >> network-diagnostics.txt
             if [ "$probe_rc" -ne 0 ]; then rc="$probe_rc"; fi
             if [ "$rc" -eq 0 ]; then
