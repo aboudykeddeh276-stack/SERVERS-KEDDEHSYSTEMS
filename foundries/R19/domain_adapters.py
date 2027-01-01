@@ -22,9 +22,10 @@ class DomainAdapterRegistry:
         if not h:return {"status":"AUTHORITY_UNBOUND","authority_class":c.authority_class}
         return h(capability,payload)
 
-def default_domain_registry():
+def default_domain_registry(registrar_handler=None):
+    """Bind the owner-authorized registrar handler only when provided."""
     r=DomainAdapterRegistry()
-    r.register(DomainAdapterContract("adapter://registrar/epp",("DISCOVER","ACQUIRE","RENEW","TRANSFER","READBACK"),"REGISTRAR"))
+    r.register(DomainAdapterContract("adapter://registrar/epp",("DISCOVER","ACQUIRE","RENEW","TRANSFER","READBACK","HOST_CREATE","DELEGATE","DNSSEC_UPDATE"),"REGISTRAR"), registrar_handler)
     r.register(DomainAdapterContract("adapter://dns/authoritative",("ZONE_CREATE","UPSERT","DELETE","PUBLISH","READBACK"),"DNS"))
     r.register(DomainAdapterContract("adapter://tls/acme",("ISSUE","RENEW","REVOKE","READBACK"),"TLS"))
     r.register(DomainAdapterContract("adapter://ingress/http",("BIND","UNBIND","HEALTH","READBACK"),"INGRESS"))

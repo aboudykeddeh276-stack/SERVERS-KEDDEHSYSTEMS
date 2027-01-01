@@ -2,10 +2,12 @@
   "schema_version": "keddeh.module-index/v1",
   "module_id": "foundry-adapters-r19",
   "display_name": "Domain Adapter Library R19",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "authority_class": "foundry",
   "source_paths": [
-    "foundries/R19/domain_adapters.py"
+    "foundries/R19/domain_adapters.py",
+    "foundries/R19/au_epp.py",
+    "foundries/R19/AU_REGISTRAR.md"
   ],
   "execution": {
     "class": "library",
@@ -34,7 +36,9 @@
   },
   "vfs": {
     "read_only": [
-      "foundries/R19/domain_adapters.py"
+      "foundries/R19/domain_adapters.py",
+      "foundries/R19/au_epp.py",
+      "foundries/R19/AU_REGISTRAR.md"
     ],
     "read_write": [
       "/var/lib/keddeh/modules/foundry-adapters-r19"
